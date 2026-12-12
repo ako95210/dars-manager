@@ -5,6 +5,7 @@ import json
 import math
 import zipfile
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -13,7 +14,8 @@ from av.audio.resampler import AudioResampler
 
 
 ARCHIVE_SCHEMA = 2
-SUPPORTED_ARCHIVE_SCHEMAS = {1, ARCHIVE_SCHEMA}
+AUDIO_EDIT_ARCHIVE_SCHEMA = 3
+SUPPORTED_ARCHIVE_SCHEMAS = {1, ARCHIVE_SCHEMA, AUDIO_EDIT_ARCHIVE_SCHEMA}
 MAX_ARCHIVE_ENTRIES = 12
 MAX_UNCOMPRESSED_BYTES = 2_000_000_000
 MAX_MANIFEST_BYTES = 1_000_000
@@ -31,7 +33,16 @@ COMPRESSED_ARCHIVE_FILES = {
     "selection_audio": ("selection-audio.m4a", "audio/mp4"),
 }
 # Working names used while collecting the current WAV artifacts before encoding.
-ALLOWED_FILES = LEGACY_ARCHIVE_FILES
+ALLOWED_FILES = {
+    **LEGACY_ARCHIVE_FILES,
+    "base_selection_audio": ("base-selection-audio.wav", "audio/wav"),
+    "voice_audio": ("voice-audio.wav", "audio/wav"),
+}
+AUDIO_EDIT_ARCHIVE_FILES = {
+    **COMPRESSED_ARCHIVE_FILES,
+    "base_selection_audio": ("base-selection-audio.m4a", "audio/mp4"),
+    "voice_audio": ("voice-audio.m4a", "audio/mp4"),
+}
 
 
 class InvalidArchive(ValueError):
@@ -43,6 +54,8 @@ def archive_files_for_schema(schema: int) -> dict[str, tuple[str, str]]:
         return LEGACY_ARCHIVE_FILES
     if schema == ARCHIVE_SCHEMA:
         return COMPRESSED_ARCHIVE_FILES
+    if schema == AUDIO_EDIT_ARCHIVE_SCHEMA:
+        return AUDIO_EDIT_ARCHIVE_FILES
     raise InvalidArchive("Version d'archive non prise en charge.")
 
 
@@ -52,28 +65,54 @@ def compress_audio_for_archive(
     *,
     bit_rate: int = 64_000,
 ) -> None:
-    """Encode speech audio as mono AAC for a compact, portable .dars archive."""
+    """Encode compact AAC without adding encoder priming or terminal padding to the timeline."""
     source = av.open(str(source_path))
     source_audio = next((stream for stream in source.streams if stream.type == "audio"), None)
     if source_audio is None:
         source.close()
         raise ValueError("L'audio à archiver ne contient aucune piste audio.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output = av.open(str(output_path), mode="w", options={"movflags": "+faststart"})
+    output = av.open(str(output_path), mode="w", options={"movflags": "+faststart", "movie_timescale": "48000"})
+    layout = "mono" if len(source_audio.layout.channels) == 1 else "stereo"
+    channels = 1 if layout == "mono" else 2
     encoded_audio = output.add_stream("aac", rate=48_000)
-    encoded_audio.layout = "mono"
-    encoded_audio.bit_rate = bit_rate
-    resampler = AudioResampler(format="fltp", layout="mono", rate=48_000)
+    encoded_audio.layout = layout
+    encoded_audio.bit_rate = bit_rate * channels
+    encoded_audio.time_base = Fraction(1, 48_000)
+    resampler = AudioResampler(format="fltp", layout=layout, rate=48_000)
+    declared_samples = None
+    if source_audio.duration is not None and source_audio.time_base is not None:
+        declared_duration = float(source_audio.duration * source_audio.time_base)
+        if math.isfinite(declared_duration) and declared_duration > 0:
+            declared_samples = round(declared_duration * 48_000)
+    written_samples = 0
+
+    def encode_frame(converted: av.AudioFrame) -> None:
+        nonlocal written_samples
+        count = converted.samples
+        if declared_samples is not None:
+            count = min(count, max(0, declared_samples - written_samples))
+        if not count:
+            return
+        if count != converted.samples:
+            converted = av.AudioFrame.from_ndarray(converted.to_ndarray()[:, :count].copy(), format="fltp", layout=layout)
+            converted.sample_rate = 48_000
+        # Explicit timestamps let the MP4 muxer signal AAC's priming samples
+        # through its edit list. Unset PTS made every archive gain 1024 samples.
+        converted.time_base = Fraction(1, 48_000)
+        converted.pts = written_samples
+        written_samples += count
+        for packet in encoded_audio.encode(converted):
+            output.mux(packet)
+
     try:
         for frame in source.decode(source_audio):
             for converted in resampler.resample(frame):
-                converted.pts = None
-                for packet in encoded_audio.encode(converted):
-                    output.mux(packet)
+                encode_frame(converted)
+            if declared_samples is not None and written_samples >= declared_samples:
+                break
         for converted in resampler.resample(None):
-            converted.pts = None
-            for packet in encoded_audio.encode(converted):
-                output.mux(packet)
+            encode_frame(converted)
         for packet in encoded_audio.encode(None):
             output.mux(packet)
     finally:
@@ -124,16 +163,17 @@ def build_archive(
     source_job_id: str,
     analysis_checksum: str,
     render_snapshot: dict[str, Any] | None = None,
+    audio_edit_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if "analysis" not in files or "audio" not in files:
         raise ValueError("An archive requires analysis and audio files")
     compressed_audio = files["audio"].suffix.lower() == ".m4a"
-    schema = ARCHIVE_SCHEMA if compressed_audio else 1
+    schema = AUDIO_EDIT_ARCHIVE_SCHEMA if compressed_audio and audio_edit_snapshot else ARCHIVE_SCHEMA if compressed_audio else 1
     archive_files = archive_files_for_schema(schema)
     if compressed_audio and any(
         path.suffix.lower() != ".m4a"
         for kind, path in files.items()
-        if kind in {"audio", "selection_audio"}
+        if kind in {"audio", "selection_audio", "base_selection_audio", "voice_audio"}
     ):
         raise ValueError("Compressed archive audio files must use the M4A format")
     entries: list[dict[str, Any]] = []
@@ -162,6 +202,7 @@ def build_archive(
         "analysis_checksum_sha256": analysis_checksum,
         "files": entries,
         "render": render_snapshot or None,
+        **({"audio_edit": audio_edit_snapshot} if audio_edit_snapshot else {}),
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:

@@ -25,16 +25,19 @@ from .config import settings
 from .costs import seed_default_rates
 from .database import SessionLocal, get_db, init_database
 from .editor import router as editor_router
+from .audio_adjustment_api import router as audio_adjustment_router
 from .jobs import Job, JobManager, TERMINAL_STATES
 from .media_storage import LocalMediaStorage
-from .models import Artifact, Asset, Project, User
+from .models import Artifact, Asset, Project, User, utc_now
 from .observability import OperationalMiddleware, configure_logging, runtime_metrics
 from .projects import router as projects_router
 from .runtime import job_queue, manager, media_storage, storage
-from .media_lifecycle import meter_media, purge_expired_media
+from .media_lifecycle import aware, meter_media, purge_expired_media
 from .uploads import jobs_router as asset_jobs_router
 from .uploads import router as uploads_router
 from .transcription_api import router as transcription_router
+from .studio import router as studio_router
+from .studio_archives import router as studio_archives_router
 
 
 @asynccontextmanager
@@ -52,8 +55,8 @@ async def lifespan(_: FastAPI):
 configure_logging(settings.log_level)
 hide_api_schema = settings.environment in {"beta", "production"}
 app = FastAPI(
-    title="Dars Manager Beta API",
-    version="0.1.0",
+    title="Dars Manager API",
+    version="3.0.0",
     lifespan=lifespan,
     docs_url=None if hide_api_schema else "/docs",
     redoc_url=None if hide_api_schema else "/redoc",
@@ -85,13 +88,16 @@ app.include_router(uploads_router)
 app.include_router(asset_jobs_router)
 app.include_router(transcription_router)
 app.include_router(editor_router)
+app.include_router(audio_adjustment_router)
 app.include_router(brand_router)
 app.include_router(archives_router)
+app.include_router(studio_router)
+app.include_router(studio_archives_router)
 
 
 def artifact_filename(job: Job, artifact: str, mime_type: str | None = None) -> str:
     title = ""
-    if job.tool == "audio_selection":
+    if job.tool in {"audio_selection", "audio_adjustment"}:
         title = str(job.options.get("title", ""))
     elif job.tool == "video_render":
         values = job.options.get("values", {})
@@ -101,7 +107,17 @@ def artifact_filename(job: Job, artifact: str, mime_type: str | None = None) -> 
         title = str(job.options.get("title", ""))
     elif job.tool == "archive_export":
         title = str(job.options.get("project_title", ""))
+    elif job.tool == "studio_step":
+        title = str(job.options.get("options", {}).get("title", ""))
     slug = safe_filename(title).replace("_", "-").lower()[:120].strip("-")
+    if job.tool == "studio_step":
+        extension = {
+            "text/plain": "txt", "text/vtt": "vtt", "application/x-subrip": "srt",
+            "application/json": "json", "application/zip": "zip", "audio/wav": "wav",
+            "audio/mp4": "m4a", "video/mp4": "mp4", "image/png": "png",
+        }.get((mime_type or "").split(";", 1)[0])
+        name = f"{slug + '-' if slug else ''}{safe_filename(artifact)}"
+        return f"{name}.{extension}" if extension else name
     part_indices = job.options.get("part_indices", [])
     prefix = (
         f"{int(part_indices[0]):02d}-"
@@ -113,6 +129,7 @@ def artifact_filename(job: Job, artifact: str, mime_type: str | None = None) -> 
         "analysis": "analyse.json",
         "audio": f"audio-normalise.{audio_extension}",
         "selection_audio": f"{prefix}{slug or 'extrait-audio'}.{audio_extension}",
+        "audio_inspection": "analyse-audio.json",
         "generated_image": f"{slug or 'image-generee'}.png",
         "cover": f"{slug or 'couverture'}.png",
         "video": f"{slug or 'video'}.mp4",
@@ -306,6 +323,10 @@ def download_artifact(
         )
         if row is None or not row.storage_key:
             raise HTTPException(status_code=404, detail="Artifact not found")
+        if job.tool == "studio_step" and "checkpoint" in artifact:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        if aware(row.expires_at) <= utc_now():
+            raise HTTPException(status_code=410, detail="Artifact expired")
         filename = artifact_filename(job, artifact, row.mime_type)
         if isinstance(media_storage, LocalMediaStorage):
             path = media_storage.path_for(row.storage_key)

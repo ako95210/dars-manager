@@ -1,5 +1,52 @@
 # Phase 1 backend prototype
 
+## Studio V3 (3.0.0 beta)
+
+The V3 Studio exposes four independent tools at `#tools`: montage,
+transcription, subtitles and short audio excerpts. The corresponding API is
+`/api/studio`. Social publication is outside this release. A French walkthrough
+is served at `/guide-v3.html`; the existing V2 video remains available.
+
+Deploy API and worker together. Startup applies migration `20261130_0015`
+for persistent batches, rows, steps and accepted quotes. Human review releases
+the worker; other rows continue. Periodic reconciliation dispatches the next
+step even if a completion notification was lost.
+
+Limits default to 20 rows per batch (`DARSM_STUDIO_MAX_ROWS`, capped at 20),
+the existing upload limit (`DARSM_STUDIO_MAX_UPLOAD_BYTES` overrides it), and
+four hours per source. Media uses the existing temporary storage and retention
+policy. Expired inputs require reimport; they never trigger automatic paid
+transcription. Archive staging needs writable space in `TMPDIR`; the beta
+compose mounts `/workspaces` for this purpose rather than its small `/tmp`.
+
+Every launch references a time-limited quote with frozen operations, providers,
+models and unit prices. Before an external request, the worker durably reserves
+the request's maximum units against the accepted ceiling. Successful responses
+are checkpointed. An uncertain provider outcome stops for investigation rather
+than automatically repeating a potentially billed call. Whisper's legacy
+repetition-repair subrequests are disabled for Studio jobs.
+
+Supplied TXT is aligned to locally recognized acoustic word anchors. This is
+not phoneme-level forced alignment: uncertain phrases are flagged for review.
+Supplied SRT/VTT retains its timings; compatible saved JSON reuses prior cues
+without ASR. AI corrections remain suggestions until human review. Short clips
+target at most 179 seconds and are checked again after audio adjustments.
+
+Studio `.dars` archives use schema 4 and include sources, options, documents and
+available outputs with checksums. Completed projects restore their outputs;
+unfinished projects restore as drafts with reusable text. Cost consent is never
+restored and import starts no processing. The legacy schema 1–3 archive routes
+remain supported. Export archives before temporary media expires.
+
+Validation:
+
+```bash
+.venv/bin/python -m unittest discover -s backend/tests -p 'test_*.py'
+npm --prefix frontend run build
+```
+
+## Original pipeline
+
 This prototype validates the temporary upload, Whisper, audio export, cover and
 static-video pipeline before the production UI is built.
 
@@ -105,6 +152,35 @@ override them independently with `transcription_mode` (`cloud` or `local`) and
 on the worker CPU; local chaptering uses deterministic lexical-cohesion topic
 boundaries and content keywords. Only selected cloud stages create provider
 usage entries.
+
+## V3 audio adjustment Lab
+
+The Lab keeps the source `audio_selection` and its corrected subtitle tracks
+unchanged. `POST /api/jobs/{course}/audio-adjustments/inspect` queues an
+`audio_inspection` job (waveform and proposed silence ranges). Posting the edit
+settings to `/audio-adjustments` queues a separate `audio_adjustment` job and
+produces `selection_audio`. Both jobs use the existing worker and media TTL.
+
+Edits use ordered keep ranges in the selected audio's coordinates, gain,
+optional peak normalization, fades, and an optional owned voice upload before
+or after the excerpt. Processing streams decoded blocks, supports cancellation
+and bounds memory without storing a full-course PCM copy. It does not call AI.
+The resulting timeline remaps corrected subtitles after the existing course
+selection. Video and archive requests explicitly accept an
+`audio_adjustment_job_id` linked to their `audio_export_job_id`.
+
+Archives containing an edit use schema 3 and include the original selection,
+adjusted audio, imported voice and edit metadata. Older archives remain
+supported. Import validates bounds and durations, rebuilds the timeline, and
+creates fresh owned jobs and subtitle references. No database migration or
+additional dependency is required. API and worker must be updated together.
+
+Focused validation:
+
+```bash
+python -m unittest backend.tests.test_audio_adjustments backend.tests.test_audio_adjustment_api
+npm --prefix frontend run build
+```
 
 ## Run the API
 

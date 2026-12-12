@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +119,7 @@ class AudioExportRequest(BaseModel):
 class VideoExportRequest(AudioExportRequest):
     include_subtitles: bool = False
     audio_export_job_id: str | None = Field(default=None, min_length=32, max_length=32)
+    audio_adjustment_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     subtitle_track_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     subtitle_font: str | None = Field(default=None, pattern=r"^(sans|serif|mono)$")
     subtitle_font_size: int | None = Field(default=None, ge=12, le=96)
@@ -208,6 +209,7 @@ class ArchiveExportRequest(BaseModel):
     checksum_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     video_job_id: str | None = Field(default=None, min_length=32, max_length=32)
     audio_export_job_id: str | None = Field(default=None, min_length=32, max_length=32)
+    audio_adjustment_job_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 @router.get("/video-backups")
@@ -312,7 +314,10 @@ def latest_recovery_archive(job_id: str, user: User = Depends(require_client), d
         if child.tool != "archive_export" or not child.options.get("automatic") or child.options.get("source_job_id") != source.id or child.state != "completed":
             continue
         artifact = db.scalar(select(Artifact).where(Artifact.job_id == child.id, Artifact.user_id == user.id, Artifact.kind == "archive"))
-        if artifact and artifact.storage_key and (artifact.expires_at is None or artifact.expires_at > utc_now()):
+        expires_at = artifact.expires_at if artifact else None
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if artifact and artifact.storage_key and (expires_at is None or expires_at > utc_now()):
             return child.public()
     return None
 
@@ -443,11 +448,28 @@ def queue_auto_archive(db: Session, source_job: Job, *, audio_job_id: str | None
                 item = db.scalar(select(Artifact).where(Artifact.job_id == child_id, Artifact.kind == artifact_kind))
                 if item:
                     references[artifact_kind] = archive_reference(item)
+    audio_edit_snapshot = None
+    selected_audio_id = audio_job_id
+    adjustment_id = None
+    linked = manager.get(source_job.user_id, video_job_id or audio_job_id or "")
+    if linked and linked.tool == "audio_adjustment":
+        selected_audio_id = linked.options.get("audio_export_job_id")
+        adjustment_id = linked.id
+    elif linked and linked.tool == "video_render":
+        selected_audio_id = linked.options.get("audio_export_job_id")
+        adjustment_id = linked.options.get("audio_adjustment_job_id")
+    if adjustment_id:
+        from .audio_edit_archive import adjustment_archive_snapshot
+        edit_references, audio_edit_snapshot = adjustment_archive_snapshot(db, source_job, selected_audio_id, adjustment_id)
+        references.update(edit_references)
     signature = {
         "source_job_id": source_job.id,
         "analysis_checksum": analysis.checksum_sha256,
         "archive_files": references,
         "archive_schema": ARCHIVE_SCHEMA,
+        "audio_edit": audio_edit_snapshot,
+        "audio_export_job_id": selected_audio_id,
+        "audio_adjustment_job_id": adjustment_id,
     }
     if any(item.tool == "archive_export" and item.options.get("automatic") and all(item.options.get(key) == value for key, value in signature.items()) and item.state not in {"failed", "cancelled", "expired"} for item in manager.list_for_user(source_job.user_id, source_job.project_id)):
         return
@@ -1503,6 +1525,12 @@ def create_video_export(
         ranges = [[float(item[0]), float(item[1])] for item in exported_ranges]
         validate_export_ranges(source_job, analysis_payload, ranges)
         audio_export_job_id = audio_export.id
+    audio_adjustment = None
+    if request.audio_adjustment_job_id:
+        from .audio_adjustment_api import linked_adjustment
+        audio_adjustment, selection_artifact = linked_adjustment(
+            db, source_job, user.id, request.audio_adjustment_job_id, audio_export_job_id,
+        )
     if request.include_subtitles:
         if not request.audio_export_job_id or not request.subtitle_track_id:
             raise HTTPException(
@@ -1550,6 +1578,7 @@ def create_video_export(
         "values": values,
         "include_subtitles": request.include_subtitles,
         "audio_export_job_id": audio_export_job_id,
+        "audio_adjustment_job_id": audio_adjustment.id if audio_adjustment else None,
         "subtitle_track_id": subtitle_track_id,
         "subtitle_style": (
             {
@@ -1594,18 +1623,20 @@ def create_video_export(
             **signature,
             "ranges": ranges,
             "subtitles": subtitle_payload,
+            "audio_timeline": audio_adjustment.options.get("timeline", []) if audio_adjustment else None,
+            "voice_ranges": audio_adjustment.options.get("voice_ranges", []) if audio_adjustment else [],
             "selection_audio_storage_key": (
                 selection_artifact.storage_key
                 if selection_artifact
                 and audio_export
-                and audio_export.options.get("audio_export_version") == CURRENT_AUDIO_EXPORT_VERSION
+                and (audio_adjustment or audio_export.options.get("audio_export_version") == CURRENT_AUDIO_EXPORT_VERSION)
                 else None
             ),
             "selection_audio_checksum": (
                 selection_artifact.checksum_sha256
                 if selection_artifact
                 and audio_export
-                and audio_export.options.get("audio_export_version") == CURRENT_AUDIO_EXPORT_VERSION
+                and (audio_adjustment or audio_export.options.get("audio_export_version") == CURRENT_AUDIO_EXPORT_VERSION)
                 else None
             ),
             "template_source_key": (
@@ -1722,12 +1753,29 @@ def create_archive_export(
             )
         }
 
+    selected_audio_id = request.audio_export_job_id
+    adjustment_id = request.audio_adjustment_job_id
+    if request.video_job_id:
+        video_audio_id = video_job.options.get("audio_export_job_id")
+        video_adjustment_id = video_job.options.get("audio_adjustment_job_id")
+        if adjustment_id and (adjustment_id != video_adjustment_id or selected_audio_id != video_audio_id):
+            raise HTTPException(status_code=422, detail="La vidéo choisie ne correspond pas à cet ajustement audio.")
+        if video_adjustment_id:
+            if selected_audio_id and selected_audio_id != video_audio_id:
+                raise HTTPException(status_code=422, detail="La vidéo choisie appartient à un autre extrait audio.")
+            selected_audio_id, adjustment_id = video_audio_id, video_adjustment_id
+    from .audio_edit_archive import adjustment_archive_snapshot
+    edit_references, audio_edit_snapshot = adjustment_archive_snapshot(db, source_job, selected_audio_id, adjustment_id)
+    references.update(edit_references)
     signature = {
         "source_job_id": source_job.id,
         "analysis_checksum": request.checksum_sha256,
         "archive_files": references,
         "render": render_snapshot,
         "archive_schema": ARCHIVE_SCHEMA,
+        "audio_edit": audio_edit_snapshot,
+        "audio_export_job_id": selected_audio_id,
+        "audio_adjustment_job_id": adjustment_id,
     }
     previous = [
         job

@@ -7,6 +7,9 @@ import wave
 import zipfile
 from pathlib import Path
 
+import av
+import numpy as np
+
 from backend.app.archive_format import (
     InvalidArchive,
     build_archive,
@@ -19,6 +22,33 @@ from drsm_core import audio_duration
 
 
 class ArchiveFormatTests(unittest.TestCase):
+    def test_aac_reencoding_keeps_exact_duration_and_stereo(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "voice.wav"
+            samples, rate = 59_256, 48_000  # 1.2345 seconds; intentionally not an AAC frame multiple.
+            signal = np.column_stack((np.full(samples, 3000), np.full(samples, -9000))).astype("<i2")
+            with wave.open(str(source), "wb") as output:
+                output.setnchannels(2)
+                output.setsampwidth(2)
+                output.setframerate(rate)
+                output.writeframes(signal.tobytes())
+            for iteration in range(3):
+                encoded = root / f"voice-{iteration}.m4a"
+                compress_audio_for_archive(source, encoded)
+                with av.open(str(encoded)) as container:
+                    stream = container.streams.audio[0]
+                    self.assertEqual(len(stream.layout.channels), 2)
+                    self.assertEqual(stream.start_time, 0)
+                    self.assertAlmostEqual(float(stream.duration * stream.time_base), samples / rate, delta=1 / rate)
+                    frames = list(container.decode(stream))
+                    self.assertEqual(frames[0].pts, 0)  # Decoder consumed AAC priming rather than playing it.
+                    values = np.concatenate([frame.to_ndarray() for frame in frames], axis=1)[:, :samples]
+                    self.assertEqual(values.shape, (2, samples))
+                    self.assertGreater(float(values[0, 1000:-1000].mean()), 0.07)
+                    self.assertLess(float(values[1, 1000:-1000].mean()), -0.20)
+                source = encoded
+
     def test_compressed_archive_uses_m4a_and_remains_readable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

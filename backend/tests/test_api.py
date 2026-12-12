@@ -1371,6 +1371,8 @@ class ApiTests(unittest.TestCase):
                     "title": "Titre du rendu",
                     "description": "Résumé corrigé",
                     "part_indices": [1],
+                    "audio_export_job_id": export_id,
+                    "audio_adjustment_job_id": None,
                 },
             )
 

@@ -4,7 +4,10 @@ import { TemplateLibrary } from "./TemplateLibrary";
 import type { VisualMode } from "./TemplateLibrary";
 import { UserAdministration } from "./UserAdministration";
 import { PasswordField } from "./PasswordField";
+import { AudioAdjustmentLab } from "./AudioAdjustmentLab";
 import type { BrandTemplate } from "./api";
+import { APP_VERSION, APP_VERSION_STATUS } from "./version";
+import { Studio, StudioTools } from "./Studio";
 
 function inspectAudioDuration(file: File): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -30,10 +33,29 @@ function Brand() {
   return (
     <div className="brand">
       <span className="brand-mark">D</span>
-      <span>
+      <span className="brand-copy">
         <strong>Dars Manager</strong>
-        <small>Content workspace</small>
+        <small className="brand-version" title={`${APP_VERSION} · ${APP_VERSION_STATUS}`}>
+          {APP_VERSION}<span className="brand-version-status"> · {APP_VERSION_STATUS}</span>
+        </small>
       </span>
+    </div>
+  );
+}
+
+function TutorialLink() {
+  return (
+    <div className="tutorial-links">
+      <a className="tutorial-link" href="/guide-v3.html" target="_blank" rel="noopener noreferrer" aria-label="Guide V3, nouvel onglet">
+        <span className="tutorial-link-icon" aria-hidden="true">?</span>
+        <strong>Guide V3</strong>
+        <small>Outils et lots</small>
+      </a>
+      <a className="tutorial-link" href="/tutoriel/" target="_blank" rel="noopener noreferrer" aria-label="Tutoriel vidéo du parcours V2, 8 minutes, nouvel onglet">
+        <span className="tutorial-link-icon" aria-hidden="true">▶</span>
+        <strong>Vidéo V2</strong>
+        <small>8 min</small>
+      </a>
     </div>
   );
 }
@@ -93,6 +115,7 @@ function Login({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
           <button className="button primary" disabled={loading} type="submit">
             {loading ? "Connexion…" : "Se connecter"}
           </button>
+          <TutorialLink />
         </form>
       </section>
     </main>
@@ -200,6 +223,7 @@ function InvitationAcceptance({ token }: { token: string }) {
           <h1>Bienvenue sur Dars Manager</h1>
           <p>Votre adresse e-mail est vérifiée et votre mot de passe a été enregistré.</p>
           <a className="button primary invitation-login" href="/">Se connecter</a>
+          <TutorialLink />
         </> : details ? <>
           <span className="eyebrow">Invitation sécurisée</span>
           <h1>Activez votre compte</h1>
@@ -518,6 +542,9 @@ function CourseEditor({ job }: { job: Job }) {
   const [selectedParts, setSelectedParts] = useState<number[]>([]);
   const [exportJob, setExportJob] = useState<Job | null>(null);
   const [audioExports, setAudioExports] = useState<Job[]>([]);
+  const [audioAdjustments, setAudioAdjustments] = useState<Job[]>([]);
+  const [selectedAdjustmentId, setSelectedAdjustmentId] = useState<string | null>(null);
+  const initializedAdjustmentSource = useRef<string | null>(null);
   const [videoJob, setVideoJob] = useState<Job | null>(null);
   const [archiveJob, setArchiveJob] = useState<Job | null>(null);
   const [recoveryArchive, setRecoveryArchive] = useState<Job | null>(null);
@@ -537,6 +564,9 @@ function CourseEditor({ job }: { job: Job }) {
   const [renderingVideo, setRenderingVideo] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const selectedAudio = exportJob?.state === "completed" ? exportJob : null;
+  const sourceAudioAdjustments = audioAdjustments.filter((item) => item.content?.audio_export_job_id === selectedAudio?.id);
+  const selectedAudioAdjustment = sourceAudioAdjustments.find((item) => item.id === selectedAdjustmentId && item.state === "completed" && item.artifacts.includes("selection_audio")) || null;
+  const activeAdjustmentIds = audioAdjustments.filter((item) => !terminalStates.has(item.state)).map((item) => item.id).join(",");
 
   function playReviewSegment(segment: AnalysisSegment) {
     const audio = sourceAudioRef.current;
@@ -616,6 +646,7 @@ function CourseEditor({ job }: { job: Job }) {
         const savedAudio = jobs.filter((item) => item.tool === "audio_selection" && item.parent_job_id === job.id);
         const latestAudio = savedAudio[0] ?? null;
         setAudioExports(savedAudio);
+        setAudioAdjustments(jobs.filter((item) => item.tool === "audio_adjustment" && item.parent_job_id === job.id));
         setExportJob(latestAudio);
         if (latestAudio?.content?.part_indices.length) {
           setSelectedParts(latestAudio.content.part_indices);
@@ -634,6 +665,34 @@ function CourseEditor({ job }: { job: Job }) {
       .finally(() => { if (active) setExportLoading(false); });
     return () => { active = false; };
   }, [job.id, job.project_id]);
+
+  useEffect(() => {
+    if (!selectedAudio || exportLoading || initializedAdjustmentSource.current === selectedAudio.id) return;
+    initializedAdjustmentSource.current = selectedAudio.id;
+    let stored: string | null = null;
+    try { stored = window.localStorage.getItem(`dars-audio-adjustment:${job.id}:${selectedAudio.id}`); } catch { /* Selection still works without browser storage. */ }
+    const valid = audioAdjustments.filter((item) => item.content?.audio_export_job_id === selectedAudio.id && item.state === "completed" && item.artifacts.includes("selection_audio"));
+    const restoredId = stored === "original" ? null : valid.find((item) => item.id === stored)?.id || (!stored ? valid[0]?.id || null : null);
+    setSelectedAdjustmentId(restoredId);
+    try { window.localStorage.setItem(`dars-audio-adjustment:${job.id}:${selectedAudio.id}`, restoredId || "original"); } catch { /* Keep the in-memory selection. */ }
+  }, [selectedAudio?.id, exportLoading, audioAdjustments, job.id]);
+
+  useEffect(() => {
+    if (!activeAdjustmentIds) return;
+    let live = true;
+    let polling = false;
+    const timer = window.setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const updates = await Promise.all(activeAdjustmentIds.split(",").map((id) => api.job(id)));
+        if (live) setAudioAdjustments((current) => current.map((item) => updates.find((updated) => updated.id === item.id) || item));
+      } catch (reason) {
+        if (live) setError(reason instanceof Error ? reason.message : "Suivi de l’ajustement audio impossible.");
+      } finally { polling = false; }
+    }, 1200);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [activeAdjustmentIds]);
 
   useEffect(() => {
     if (!analysis || !selectedAudio || subtitleDirty) return;
@@ -951,6 +1010,31 @@ function CourseEditor({ job }: { job: Job }) {
     setActiveLab(next);
   }
 
+  async function prepareAudioAdjustment() {
+    if (saving || subtitleSaving || (proofreadJob && !terminalStates.has(proofreadJob.state))) {
+      setError("Attendez la fin de l’enregistrement ou de la correction des sous-titres.");
+      return null;
+    }
+    const savedAnalysis = dirty ? await save() : analysis;
+    if (!savedAnalysis) return null;
+    if (subtitleDraft && (subtitleDirty || !selectedSubtitleTrackId)) {
+      const saved = await saveSubtitles(savedAnalysis.checksum_sha256);
+      return saved ? saved.analysis.checksum_sha256 : null;
+    }
+    return savedAnalysis.checksum_sha256;
+  }
+
+  function selectAudioAdjustment(adjustment: Job | null) {
+    if (!selectedAudio) return;
+    setSelectedAdjustmentId(adjustment?.id || null);
+    try { window.localStorage.setItem(`dars-audio-adjustment:${job.id}:${selectedAudio.id}`, adjustment?.id || "original"); } catch { /* Keep the in-memory selection. */ }
+    setNotice(adjustment ? `La prochaine vidéo utilisera « ${adjustment.content?.title || "Audio ajusté"} ».` : "La prochaine vidéo utilisera l’audio original de cet extrait.");
+  }
+
+  function updateAudioAdjustment(adjustment: Job) {
+    setAudioAdjustments((current) => [adjustment, ...current.filter((item) => item.id !== adjustment.id)].sort((left, right) => right.created_at - left.created_at));
+  }
+
   async function proofreadSubtitles(automatic = false) {
     if (!analysis || !exportJob || exportJob.state !== "completed") return;
     const saved = subtitleDirty || !selectedSubtitleTrackId
@@ -1209,6 +1293,7 @@ function CourseEditor({ job }: { job: Job }) {
         selectedAudio.id,
         includeSubtitles ? selectedVideoSubtitleTrackId : undefined,
         includeSubtitles ? videoSubtitleStyle : undefined,
+        selectedAudioAdjustment?.id,
       ));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Création de la vidéo impossible.");
@@ -1271,11 +1356,17 @@ function CourseEditor({ job }: { job: Job }) {
     setError("");
     setNotice("");
     try {
+      const matchingVideo = videoJob?.state === "completed"
+        && videoJob.artifacts.includes("video")
+        && Boolean(selectedAudio)
+        && videoJob.content?.audio_export_job_id === selectedAudio?.id
+        && (videoJob.content?.audio_adjustment_job_id || null) === (selectedAudioAdjustment?.id || null);
       setArchiveJob(await api.createArchiveExport(
         job.id,
         analysis.checksum_sha256,
-        videoJob?.state === "completed" ? videoJob.id : undefined,
+        matchingVideo && videoJob ? videoJob.id : undefined,
         exportJob?.state === "completed" ? exportJob.id : undefined,
+        selectedAudioAdjustment?.id,
       ));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Création de l'archive impossible.");
@@ -1341,11 +1432,13 @@ function CourseEditor({ job }: { job: Job }) {
   const videoSubtitleStyleValid = Number.isFinite(videoSubtitleStyle.font_size)
     && videoSubtitleStyle.font_size >= 12
     && videoSubtitleStyle.font_size <= 96;
-  const videoReady = Boolean(videoJob?.state === "completed" && videoJob.artifacts.includes("video"));
+  const videoReady = Boolean(videoJob?.state === "completed" && videoJob.artifacts.includes("video")
+    && (!videoJob.content?.audio_export_job_id || videoJob.content.audio_export_job_id === selectedAudio?.id)
+    && (videoJob.content?.audio_adjustment_job_id || null) === (selectedAudioAdjustment?.id || null));
   const labs: { id: StudioLab; label: string; description: string; unlocked: boolean }[] = [
     { id: "audio-creation", label: "Création Audio", description: "Transcrire, chapitrer et sauvegarder les extraits", unlocked: true },
     { id: "subtitles", label: "Sous-titres", description: "Corriger et synchroniser le texte", unlocked: Boolean(selectedAudio) },
-    { id: "audio-adjustment", label: "Ajustement Audio", description: "Étape optionnelle de montage et d’enrichissement", unlocked: Boolean(exportJob?.state === "completed") },
+    { id: "audio-adjustment", label: "Ajustement Audio", description: "Couper, ajuster le son et ajouter une voix", unlocked: Boolean(selectedAudio) },
     { id: "video-creation", label: "Création Vidéo", description: "Composer le support visuel à partir d’un audio", unlocked: audioReady },
     { id: "distribution", label: "Diffusion", description: "Télécharger ou publier sur YouTube et Telegram", unlocked: videoReady },
   ];
@@ -1510,31 +1603,38 @@ function CourseEditor({ job }: { job: Job }) {
               </div>
               <p className="subtitle-layout-note">Le texte est automatiquement ajusté sur deux lignes maximum. Toutes les pistes et leurs timecodes seront inclus dans la sauvegarde `.dars`.</p>
               <div className="subtitle-cues">{scopedSubtitleCues.map((cue) => <label className={cue.uncertain ? "uncertain" : ""} key={`${cue.sourceIndex}-${cue.start}`}><div className="subtitle-cue-time"><span>{formatDuration(cue.start)} → {formatDuration(cue.end)}</span><button aria-label={`Écouter le passage à ${formatDuration(cue.start)}`} onClick={() => playSubtitleCue(cue)} type="button">▶ Écouter</button></div><div><textarea rows={2} value={cue.text} onChange={(event) => { setSubtitleDraft({ ...subtitleDraft, cues: subtitleDraft.cues.map((item, position) => position === cue.sourceIndex ? { start: item.start, end: item.end, text: event.target.value } : item) }); markSubtitleDirty(); }} />{cue.uncertain && <small>À vérifier à l’écoute : {cue.uncertainty_reason || "passage incertain"}</small>}</div></label>)}</div>
-              <div className="lab-next-actions"><button className="button secondary" onClick={() => void changeLab("audio-creation")}>Retour à Création Audio</button><button className="button accent" onClick={() => void changeLab("video-creation")}>Passer à Création Vidéo</button></div>
+              <div className="lab-next-actions"><button className="button secondary" onClick={() => void changeLab("audio-creation")}>Retour à Création Audio</button><button className="button accent" onClick={() => void changeLab("audio-adjustment")}>Continuer vers Ajustement Audio</button></div>
             </section>
           )}
 
-          {activeLab === "audio-adjustment" && audioReady && exportJob && (
-            <section className="studio-lab-panel audio-adjustment-lab" role="tabpanel">
-              <div>
-                <span className="eyebrow">Ajustement Audio · optionnel</span>
-                <h2>Affiner l’audio avant la création vidéo</h2>
-                <p>Vous pouvez ignorer cette étape et conserver exactement l’extrait produit dans Création Audio.</p>
-              </div>
-              <div className="adjustment-source"><div><span>Audio sélectionné</span><strong>{exportJob.content?.title || "Extrait audio"}</strong><small>{formatDuration(exportJob.metrics.duration_seconds)}</small></div><audio controls preload="metadata" src={api.artifactUrl(exportJob.id, "selection_audio")} /></div>
-              <div className="adjustment-tools-preview">
-                <article><span>↔</span><strong>Durée et silences</strong><p>Raccourcir l’extrait ou préparer des respirations entre les séquences.</p></article>
-                <article><span>◉</span><strong>Volume et transitions</strong><p>Uniformiser le niveau sonore et adoucir les entrées et sorties.</p></article>
-                <article><span>＋</span><strong>Ajout de voix</strong><p>Importer un complément vocal sans modifier l’original sauvegardé.</p></article>
-              </div>
-              <p className="lab-roadmap-note">Les outils de montage non destructif seront activés dans la prochaine étape de développement. L’audio original reste disponible.</p>
-              <div className="lab-next-actions"><button className="button secondary" onClick={() => setActiveLab("audio-creation")}>Retour à Création Audio</button><button className="button accent" onClick={() => setActiveLab("video-creation")}>Passer sans ajustement</button></div>
-            </section>
+          {audioReady && selectedAudio && (
+            <div hidden={activeLab !== "audio-adjustment"}>
+              <AudioAdjustmentLab
+                key={selectedAudio.id}
+                active={activeLab === "audio-adjustment"}
+                sourceJobId={job.id}
+                projectId={job.project_id}
+                audio={selectedAudio}
+                versions={sourceAudioAdjustments}
+                selectedAdjustment={selectedAudioAdjustment}
+                archiveJob={archiveJob}
+                archiving={archiving}
+                archiveBusy={archiveBusy}
+                onArchive={() => void createArchive()}
+                beforeCreate={prepareAudioAdjustment}
+                onCreated={updateAudioAdjustment}
+                onUpdated={updateAudioAdjustment}
+                onSelect={selectAudioAdjustment}
+                onBack={() => void changeLab("subtitles")}
+                onContinue={() => void changeLab("video-creation")}
+              />
+            </div>
           )}
 
           {activeLab === "video-creation" && audioReady && (
             <section className="studio-lab-panel" role="tabpanel">
-              <header className="editor-heading"><div><span className="eyebrow">Création Vidéo</span><h2>Associer un visuel à l’audio</h2><p>Importez une image finalisée dans Canva ou créez-en une depuis votre modèle visuel avec l’IA.</p></div><div className="selected-source-chip"><span>Audio</span><strong>{exportJob?.content?.title || analysis.parts[0]?.title || "Cours audio"}</strong><button onClick={() => setActiveLab("audio-creation")}>Changer</button></div></header>
+              <header className="editor-heading"><div><span className="eyebrow">Création Vidéo</span><h2>Associer un visuel à l’audio</h2><p>Importez une image finalisée dans Canva ou créez-en une depuis votre modèle visuel avec l’IA.</p></div><div className="selected-source-chip"><span>Audio</span><strong>{selectedAudioAdjustment?.content?.title || exportJob?.content?.title || analysis.parts[0]?.title || "Cours audio"}</strong><button onClick={() => void changeLab("audio-adjustment")}>Changer</button></div></header>
+              {selectedAudioAdjustment && <p className="audio-lab-notice">Version ajustée sélectionnée · {formatDuration(selectedAudioAdjustment.metrics.duration_seconds)}. Les sous-titres suivent les coupes et le complément vocal.</p>}
 
               <section className="visual-mode-choice">
                 <button className={visualMode === "ready" ? "active" : ""} onClick={() => setVisualMode("ready")} type="button"><span>01</span><strong>Image prête</strong><small>Visuel finalisé dans Canva, utilisé sans modification</small></button>
@@ -1772,7 +1872,7 @@ function JobsOverview({ projects, onOpen }: { projects: Project[]; onOpen: (proj
               <article className="job-list-card" key={job.id}>
                 <div><span className={`job-state ${job.state}`}>{job.state}</span><h3>{project?.title || "Projet indisponible"}</h3><p>{job.error || job.message}</p></div>
                 <div className="job-list-progress"><strong>{progress}%</strong><div className="progress-track"><span style={{ width: `${progress}%` }} /></div></div>
-                {project && <button className="button secondary" onClick={() => onOpen(project)}>Ouvrir</button>}
+                {project && <button className="button secondary" onClick={() => onOpen(project)}>{project.studio_batch_id ? "Ouvrir le lot" : "Ouvrir"}</button>}
               </article>
             );
           })}
@@ -2570,7 +2670,7 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
   const [title, setTitle] = useState("");
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
-  const [view, setView] = useState<"dashboard" | "jobs" | "billing" | "admin-billing" | "admin-users" | "account">(
+  const [view, setView] = useState<"dashboard" | "tools" | "jobs" | "billing" | "admin-billing" | "admin-users" | "account">(
     user.role === "admin" ? "admin-users" : "dashboard",
   );
   const [impact, setImpact] = useState<ImpactSummary | null>(null);
@@ -2586,7 +2686,7 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
       .then(setProjects)
       .catch((reason) => setError(reason.message))
       .finally(() => setLoading(false));
-  }, [user.role]);
+  }, [user.role, view]);
 
   useEffect(() => {
     if (user.role !== "client" || selectedProject || view !== "dashboard") return;
@@ -2642,12 +2742,23 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
         setView(adminView || "admin-users");
         return;
       }
+      if (window.location.hash === "#tools" || /^#studio(?:\/|$)/.test(window.location.hash)) {
+        setSelectedProject(null);
+        setView("tools");
+        return;
+      }
       const projectId = window.location.hash.match(/^#project-([a-f0-9]{32})$/)?.[1];
       if (projectId) {
         const project = projects.find((item) => item.id === projectId);
         if (project) {
-          setSelectedProject(project);
-          setView("dashboard");
+          if (project.studio_batch_id) {
+            setSelectedProject(null);
+            setView("tools");
+            window.location.hash = `studio/batch/${project.studio_batch_id}`;
+          } else {
+            setSelectedProject(project);
+            setView("dashboard");
+          }
         }
         return;
       }
@@ -2681,6 +2792,12 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
   }
 
   function openProject(project: Project) {
+    if (project.studio_batch_id) {
+      setSelectedProject(null);
+      setView("tools");
+      window.location.hash = `studio/batch/${project.studio_batch_id}`;
+      return;
+    }
     setSelectedProject(project);
     setView("dashboard");
     window.location.hash = `project-${project.id}`;
@@ -2724,7 +2841,7 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
           {user.role === "client" ? <>
             <a className={!selectedProject && view === "dashboard" ? "active" : ""} href="#dashboard" onClick={() => showDashboard()}><span>⌂</span> Vue d’ensemble</a>
             <a href="#projects" onClick={() => showDashboard("projects")}><span>▱</span> Mes projets</a>
-            <a href="#tools"><span>◇</span> Outils</a>
+            <a className={view === "tools" ? "active" : ""} href="#tools" onClick={() => { setSelectedProject(null); setView("tools"); }}><span>◇</span> Outils et lots</a>
             <a className={view === "jobs" ? "active" : ""} href="#jobs" onClick={() => { setSelectedProject(null); setView("jobs"); }}><span>↻</span> Traitements</a>
             <a className={view === "billing" ? "active" : ""} href="#billing" onClick={() => { setSelectedProject(null); setView("billing"); }}><span>◉</span> Coûts</a>
           </> : <>
@@ -2732,6 +2849,7 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
             <a className={view === "admin-billing" ? "active" : ""} href="#admin-billing" onClick={() => { setSelectedProject(null); setView("admin-billing"); }}><span>▤</span> Suivi financier</a>
           </>}
           <a className={view === "account" ? "active" : ""} href="#account" onClick={() => { setSelectedProject(null); setView("account"); }}><span>⚙</span> Paramètres</a>
+          <TutorialLink />
         </nav>
         <div className="sidebar-user">
           <span className="avatar">{user.display_name.charAt(0).toUpperCase()}</span>
@@ -2747,6 +2865,8 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
           <AdminBillingOverview />
         ) : view === "account" ? (
           <AccountOverview user={user} onPasswordChanged={onLogout} />
+        ) : view === "tools" ? (
+          <Studio />
         ) : selectedProject ? (
           <ProjectWorkspace project={selectedProject} onBack={() => showDashboard("projects")} onEdit={() => setEditingProject(selectedProject)} />
         ) : view === "jobs" ? (
@@ -2761,8 +2881,13 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
             <h1>Bonjour {user.display_name.split(" ")[0]}</h1>
             <p>Transformez votre prochain cours en contenus structurés.</p>
           </div>
-          <span className="status-pill"><i /> Tous les services sont opérationnels</span>
+          <div className="dashboard-header-actions">
+            <span className="status-pill"><i /> Tous les services sont opérationnels</span>
+            <TutorialLink />
+          </div>
         </header>
+
+        <StudioTools compact />
 
         {impact && (
           <section className="impact-strip">
@@ -2785,8 +2910,8 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
 
         <section className="quick-start">
           <div>
-            <span className="eyebrow light">Nouveau traitement</span>
-            <h2>Commencez avec un fichier audio</h2>
+            <span className="eyebrow light">Parcours de cours existant</span>
+            <h2>Préparer un cours complet</h2>
             <p>Créez un projet, puis transcrivez et découpez votre cours.</p>
           </div>
           <form onSubmit={createProject}>
@@ -2822,10 +2947,10 @@ function Dashboard({ user, onLogout, onUserUpdated }: { user: User; onLogout: ()
             {projects.map((project) => (
               <article className="project-card" key={project.id}>
                 <span className="project-icon">◫</span>
-                <div><h3>{project.title}</h3><p>{project.description || "Projet audio"}</p></div>
+                <div><h3>{project.title}</h3><p>{project.studio_batch_id ? "Projet de l’atelier V3" : project.description || "Projet audio"}</p></div>
                 <time>{new Intl.DateTimeFormat("fr", { dateStyle: "medium" }).format(new Date(project.updated_at))}</time>
                 <div className="project-card-actions">
-                  <button aria-label={`Modifier ${project.title}`} onClick={() => setEditingProject(project)}>✎</button>
+                  {!project.studio_batch_id && <button aria-label={`Modifier ${project.title}`} onClick={() => setEditingProject(project)}>✎</button>}
                   <button aria-label={`Ouvrir ${project.title}`} onClick={() => openProject(project)}>→</button>
                 </div>
               </article>

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0b1220">
+  <title>Guide V3 — Dars Manager</title>
+  <style>
+    :root{color-scheme:light;font-family:system-ui,-apple-system,sans-serif;color:#172033;background:#f4f7fa;line-height:1.65}
+    *{box-sizing:border-box}body{margin:0}header{background:#0b1220;color:white;padding:48px max(24px,calc((100vw - 900px)/2))}header p{color:#c3cddd;max-width:680px}header a{color:#80e7bf}main{max-width:900px;margin:auto;padding:28px 24px 64px}h1{font-size:clamp(28px,5vw,42px);line-height:1.15}h2{font-size:24px;margin:0 0 12px}h3{font-size:18px}section{background:white;border:1px solid #dce4ed;border-radius:16px;padding:28px;margin:20px 0}a{color:#146c51}nav{display:flex;flex-wrap:wrap;gap:12px 22px;padding:12px 0}li+li{margin-top:10px}.label{font-size:14px;letter-spacing:.08em;color:#81dfbc}.note{border-left:4px solid #269b78;padding:12px 18px;background:#eef9f4;border-radius:4px}table{border-collapse:collapse;width:100%;font-size:16px}td,th{padding:12px;text-align:left;border-bottom:1px solid #e4eaf0;vertical-align:top}th{color:#43536a}code{font-size:.95em}footer{font-size:14px;color:#59687b;margin-top:28px}a:focus-visible{outline:3px solid #269b78;outline-offset:4px}@media(max-width:600px){section{padding:20px}td,th{padding:8px}main{padding:16px}header{padding:32px 20px}}
+  </style>
+</head>
+<body>
+<header>
+  <div class="label">DARS MANAGER · V3</div>
+  <h1>Préparer vos contenus, à votre rythme</h1>
+  <p>Choisissez un outil ou préparez plusieurs projets dans un lot. Vérifiez les options et le coût avant de lancer les traitements, puis revenez relire les résultats.</p>
+  <a href="/#tools">Ouvrir les outils</a>
+</header>
+<main>
+  <nav aria-label="Sommaire du guide"><a href="#choisir">Choisir un outil</a><a href="#lot">Préparer un lot</a><a href="#relecture">Relire les sous-titres</a><a href="#audio">Ajuster l’audio</a><a href="#sauvegarde">Sauvegarder</a></nav>
+  <section id="choisir">
+    <h2>1. Choisir votre point de départ</h2>
+    <table><thead><tr><th>Outil</th><th>Ce que vous fournissez</th><th>Ce que vous obtenez</th></tr></thead><tbody>
+      <tr><td>Montage vidéo</td><td>Un audio et une image ou un fond vidéo.</td><td>Une vidéo avec votre audio. La piste sonore du fond est ignorée.</td></tr>
+      <tr><td>Transcription</td><td>Un audio ou une vidéo déjà montée.</td><td>Un texte et des fichiers de sous-titres horodatés.</td></tr>
+      <tr><td>Sous-titres</td><td>Un média, avec votre TXT/SRT/VTT si vous en avez un.</td><td>Des sous-titres à relire, puis une vidéo sous-titrée si la source est une vidéo.</td></tr>
+      <tr><td>Extraits audio</td><td>Un audio long, avec ou sans transcription existante.</td><td>Des propositions de titres et des extraits de moins de trois minutes.</td></tr>
+    </tbody></table>
+    <p>Les options sont combinables. Par exemple, ajoutez un fond aux extraits audio pour en faire des vidéos. Les vidéos déjà montées peuvent être transcrites et sous-titrées en conservant leur durée.</p>
+  </section>
+  <section id="lot">
+    <h2>2. Préparer un lot</h2>
+    <ol>
+      <li>Ouvrez <strong>Préparer un lot</strong>, donnez-lui un nom et sélectionnez vos sources.</li>
+      <li>Associez chaque audio à son image ou à son fond vidéo. Les noms correspondants peuvent faciliter l’association ; vérifiez chaque ligne.</li>
+      <li>Choisissez les opérations et la langue de chaque projet. Ajoutez au besoin des noms ou des termes au glossaire pour guider la transcription cloud et la correction IA. Vous pouvez sous-titrer deux vidéos sur dix et laisser les autres sans sous-titres.</li>
+      <li>Sélectionnez les projets à lancer, puis demandez le devis. Il détaille les opérations par projet et le total de la sélection.</li>
+      <li>Acceptez le plafond affiché pour les traitements payants, puis lancez la sélection. Les autres lignes restent en préparation.</li>
+    </ol>
+    <p class="note">Le devis est un plafond autorisé pour les traitements indiqués. Le suivi comptabilise leur consommation réelle. Si vous changez les médias ou les options, recalculez le devis avant de lancer.</p>
+    <p>Le montage simple et les traitements locaux n’appellent pas de service IA facturé. La transcription cloud, la correction IA et l’analyse IA des extraits apparaissent dans le devis lorsqu’elles sont sélectionnées.</p>
+  </section>
+  <section>
+    <h2>3. Laisser travailler le serveur</h2>
+    <p>Vous pouvez fermer votre navigateur : les étapes lancées continuent. À votre retour, le tableau de bord indique la progression, les résultats disponibles et les projets qui attendent une action.</p>
+    <p>Un projet en <strong>Action requise</strong> attend une relecture ou une retouche choisie. Les autres projets du lot continuent. Un échec indique sa cause et permet une reprise lorsque les médias et les résultats nécessaires sont encore disponibles.</p>
+  </section>
+  <section id="relecture">
+    <h2>4. Relire et corriger les sous-titres</h2>
+    <ol>
+      <li>Activez la revue des sous-titres avant le lancement. Dans un projet en <strong>Action requise</strong>, ouvrez la relecture.</li>
+      <li>Écoutez le passage associé à chaque sous-titre. Vérifiez les mots, les noms, les termes arabes et les débuts et fins d’affichage.</li>
+      <li>Modifiez directement le texte et les horodatages. Les passages dont la synchronisation est incertaine sont signalés.</li>
+      <li>Si vous avez sélectionné la <strong>correction IA</strong>, comparez les propositions au texte original. Utilisez celles qui conviennent ; vous gardez la main sur le texte final.</li>
+      <li>Validez pour continuer. Les corrections sont reprises dans les fichiers exportés et dans les vidéos suivantes.</li>
+    </ol>
+    <p>Un TXT fourni est rapproché des repères de parole détectés localement. Les mots sans correspondance fiable nécessitent une vérification à l’écoute, notamment dans les passages qui mélangent plusieurs langues. Un SRT ou un VTT conserve ses horodatages, que vous pouvez ajuster.</p>
+    <p class="note">La correction IA propose un texte ; elle ne remplace pas votre relecture. Le texte fourni n’est pas réécrit automatiquement pour le synchroniser.</p>
+  </section>
+  <section id="audio">
+    <h2>5. Ajuster l’audio et les extraits</h2>
+    <p>Cochez la retouche audio pour intervenir sur les débuts et les fins, les passages conservés, le volume, la normalisation et les fondus. Vous pouvez aussi fournir une voix d’introduction ou de conclusion.</p>
+    <p>Dans l’outil Extraits, écoutez les propositions, changez les titres, corrigez les bornes et sélectionnez les passages utiles. La durée cible est limitée à 179 secondes, avec une marge pour garantir une sortie inférieure à trois minutes. Une voix ajoutée compte dans cette durée.</p>
+    <p>Lorsque la retouche n’est pas sélectionnée, les étapes automatiques s’enchaînent. Une relecture de sous-titres signalés comme incertains peut toutefois être nécessaire avant le rendu.</p>
+  </section>
+  <section id="sauvegarde">
+    <h2>6. Télécharger, réutiliser et sauvegarder</h2>
+    <p>Téléchargez les résultats individuellement ou dans le ZIP du lot. Utilisez <strong>Réutiliser</strong> pour transmettre un audio, un extrait ou une vidéo à un autre outil sans nouvel envoi depuis votre ordinateur.</p>
+    <p>La sauvegarde <code>.dars</code> du lot contient les médias, les choix et les résultats disponibles. Gardez ce fichier sur votre ordinateur : il permet de restaurer le lot avec un nouveau stockage temporaire, sans appeler l’IA pour les résultats déjà présents.</p>
+    <p>Un projet terminé est restauré avec ses résultats. Un projet encore en cours revient en préparation avec les éléments sauvegardés ; vérifiez ses options et acceptez un nouveau devis avant les opérations restantes. Les anciennes archives de cours se restaurent depuis <strong>Mes projets</strong>.</p>
+    <p class="note">Les médias restent temporaires : leur date d’expiration est affichée. Téléchargez les fichiers ou l’archive avant cette date.</p>
+  </section>
+  <footer>Guide de création des contenus V3 · La <a href="/tutoriel/">vidéo du parcours V2</a> reste disponible pour les anciens projets. <a href="/#tools">Revenir à Dars Manager</a>.</footer>
+</main>
+</body>
+</html>

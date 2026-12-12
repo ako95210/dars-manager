@@ -69,14 +69,14 @@ def sha256_file(path: Path) -> str:
 
 class Worker:
     def _checkpoint_completed(self, job: Job) -> None:
-        if job.state != "completed" or job.tool not in {"audio_pipeline", "semantic_reanalysis", "audio_selection", "video_render"}:
+        if job.state != "completed" or job.tool not in {"audio_pipeline", "semantic_reanalysis", "audio_selection", "audio_adjustment", "video_render"}:
             return
         source = job if job.tool == "audio_pipeline" else manager.get(job.user_id, str(job.options.get("source_job_id", "")))
         if source is None:
             return
         try:
             with SessionLocal() as db:
-                queue_auto_archive(db, source, audio_job_id=job.id if job.tool == "audio_selection" else None, video_job_id=job.id if job.tool == "video_render" else None)
+                queue_auto_archive(db, source, audio_job_id=job.id if job.tool in {"audio_selection", "audio_adjustment"} else None, video_job_id=job.id if job.tool == "video_render" else None)
         except Exception:
             logging.exception("Automatic archive checkpoint failed for %s", job.id)
 
@@ -746,6 +746,111 @@ class Worker:
             storage.remove_workspace(job.workspace)
         return True
 
+    def _process_audio_edit(
+        self, job: Job, heartbeat_stopped: threading.Event, heartbeat: threading.Thread,
+    ) -> bool:
+        from .app.audio_adjustment_api import AudioAdjustmentSettings, media_available, selected_source
+        from .app.audio_adjustments import inspect_audio, render_adjusted_audio
+
+        started = time.monotonic()
+        try:
+            self._save_progress(job, {"stage": "audio_prepare", "message": "Préparation de l'extrait audio", "progress": 0.05})
+            with SessionLocal() as db:
+                _, selected, source = selected_source(db, job.user_id, str(job.options.get("source_job_id", "")), str(job.options.get("audio_export_job_id", "")))
+                if source.checksum_sha256 != job.options.get("source_audio_checksum"):
+                    raise ValueError("L'extrait source a changé depuis la demande.")
+                source_key, source_checksum = source.storage_key, source.checksum_sha256
+                edit_settings = None
+                voice_key = voice_checksum = None
+                if job.tool == "audio_adjustment":
+                    edit_settings = AudioAdjustmentSettings.model_validate(job.options.get("settings", {})).model_dump(mode="json")
+                    voice_id = edit_settings.get("voice_asset_id")
+                    if voice_id:
+                        voice = db.scalar(select(Asset).where(Asset.id == voice_id, Asset.user_id == job.user_id,
+                                          Asset.project_id == job.project_id, Asset.kind == "source_audio", Asset.status == "ready"))
+                        if voice is None or not media_available(voice) or voice.checksum_sha256 != job.options.get("voice_checksum"):
+                            raise ValueError("Le complément vocal a expiré ou a changé. Importez-le à nouveau.")
+                        voice_key, voice_checksum = voice.storage_key, voice.checksum_sha256
+            input_path = job.workspace / "selected-source.wav"
+            media_storage.download_file(source_key, input_path)
+            if source_checksum and sha256_file(input_path) != source_checksum:
+                raise ValueError("L'empreinte de l'extrait audio est incorrecte.")
+            last_control = 0.0
+            def control() -> None:
+                nonlocal last_control
+                now = time.monotonic()
+                if now - last_control >= 0.25:
+                    self._wait_if_paused(job)
+                    last_control = now
+            control()
+            produced = {}
+            if job.tool == "audio_inspection":
+                self._save_progress(job, {"stage": "audio_inspection", "message": "Repérage des silences et préparation de la forme d'onde", "progress": 0.25})
+                result = inspect_audio(input_path, threshold_db=float(job.options.get("threshold_db", -40)),
+                                       min_silence_seconds=float(job.options.get("min_silence_seconds", 0.6)), control=control)
+                output_path = job.workspace / "audio-inspection.json"
+                output_path.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+                produced["audio_inspection"] = (output_path, "application/json")
+                metrics = {"duration_seconds": result["duration_seconds"], "silence_count": len(result.get("silences", []))}
+            else:
+                measured = audio_duration(input_path)
+                if any(end > measured + 0.02 for _, end in edit_settings["keep_ranges"]):
+                    raise ValueError("Une plage dépasse la durée réelle de l'extrait audio.")
+                voice_path = None
+                if voice_key:
+                    voice_path = job.workspace / "voice-input"
+                    media_storage.download_file(voice_key, voice_path)
+                    if sha256_file(voice_path) != voice_checksum:
+                        raise ValueError("L'empreinte du complément vocal est incorrecte.")
+                    voice_duration = audio_duration(voice_path)
+                    if not math.isfinite(voice_duration) or not 0 < voice_duration <= 1800:
+                        raise ValueError("Le complément vocal doit durer entre 0 et 30 minutes.")
+                self._save_progress(job, {"stage": "audio_adjustment", "message": "Application des coupes, du volume et des fondus", "progress": 0.30})
+                output_path = job.workspace / "selection-audio.wav"
+                result = render_adjusted_audio(input_path, output_path, edit_settings, voice_path=voice_path, control=control)
+                produced["selection_audio"] = (output_path, "audio/wav")
+                if voice_path:
+                    saved_voice = job.workspace / "voice-audio.wav"
+                    export_clips(voice_path, saved_voice, [(0, voice_duration)])
+                    produced["voice_audio"] = (saved_voice, "audio/wav")
+                metrics = dict(result)
+                job.options["timeline"] = result.get("timeline", [])
+                job.options["voice_ranges"] = result.get("voice_ranges", [])
+            control()
+            self._save_progress(job, {"stage": "audio_save", "message": "Enregistrement de la nouvelle version", "progress": 0.90})
+            expiration = utc_now() + timedelta(seconds=settings.media_retention_seconds)
+            keys = {}
+            rows = []
+            for kind, (path, mime) in produced.items():
+                key = f"users/{job.user_id}/projects/{job.project_id}/jobs/{job.id}/{path.name}"
+                media_storage.upload_file(key, path, mime)
+                keys[kind] = key
+                rows.append(Artifact(user_id=job.user_id, project_id=job.project_id, job_id=job.id,
+                                     kind=kind, mime_type=mime, size_bytes=path.stat().st_size, storage_key=key,
+                                     checksum_sha256=sha256_file(path), storage_metered_at=utc_now(), expires_at=expiration))
+            with SessionLocal() as db:
+                for previous in db.scalars(select(Artifact).where(Artifact.job_id == job.id)).all():
+                    meter_media(db, previous)
+                    db.delete(previous)
+                db.add_all(rows)
+                db.commit()
+            job.artifacts = keys
+            job.metrics = {**metrics, "elapsed_seconds": time.monotonic() - started}
+            job.state, job.stage, job.progress, job.error = "completed", "done", 1.0, None
+            job.message = "Analyse audio prête" if job.tool == "audio_inspection" else "Nouvelle version audio prête"
+        except AnalysisCancelled:
+            job.state, job.message = "cancelled", "Ajustement audio annulé"
+        except Exception as exc:
+            job.state, job.stage, job.message = "failed", "failed", "Échec du traitement audio"
+            job.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            heartbeat_stopped.set()
+            heartbeat.join(timeout=2)
+            job.worker_id, job.lease_expires_at, job.updated_at = None, None, time.time()
+            self.state.save(job.record())
+            storage.remove_workspace(job.workspace)
+        return True
+
     def _process_image_generation(
         self,
         job: Job,
@@ -941,6 +1046,9 @@ class Worker:
             else:
                 export_clips(audio_path, selection_path, ranges)
             subtitles = remap_subtitles(job.options.get("subtitles"), ranges)
+            if job.options.get("audio_adjustment_job_id") and subtitles:
+                from .app.audio_adjustments import remap_adjusted_subtitles
+                subtitles = remap_adjusted_subtitles(subtitles, job.options.get("audio_timeline", []), job.options.get("voice_ranges", []))
             cover_path = job.workspace / "cover.png"
             self._save_progress(job, {
                 "stage": "cover_render",
@@ -1008,7 +1116,7 @@ class Worker:
                     db.delete(item)
                 db.add_all(rows)
                 db.commit()
-            rendered_duration = sum(end - start for start, end in ranges)
+            rendered_duration = audio_duration(selection_path) if job.options.get("audio_adjustment_job_id") else sum(end - start for start, end in ranges)
             self._record_impact_event(
                 job,
                 "video_rendered",
@@ -1107,13 +1215,11 @@ class Worker:
                 "progress": 0.52,
             })
             archive_files = dict(files)
-            for kind in ("audio", "selection_audio"):
+            for kind in ("audio", "selection_audio", "base_selection_audio", "voice_audio"):
                 source_path = files.get(kind)
                 if source_path is None:
                     continue
-                compressed_path = job.workspace / (
-                    "audio.m4a" if kind == "audio" else "selection-audio.m4a"
-                )
+                compressed_path = job.workspace / (kind.replace("_", "-") + ".m4a")
                 compress_audio_for_archive(source_path, compressed_path)
                 archive_files[kind] = compressed_path
                 self._wait_if_paused(job)
@@ -1130,6 +1236,7 @@ class Worker:
                 source_job_id=str(job.options.get("source_job_id", "")),
                 analysis_checksum=str(job.options.get("analysis_checksum", "")),
                 render_snapshot=job.options.get("render"),
+                audio_edit_snapshot=job.options.get("audio_edit"),
             )
             self._wait_if_paused(job)
             key = f"users/{job.user_id}/projects/{job.project_id}/jobs/{job.id}/cours.dars"
@@ -1234,6 +1341,8 @@ class Worker:
                 raise InvalidArchive("L'analyse ne correspond pas au manifeste.")
             duration = audio_duration(extracted["audio"])
             validate_analysis_duration(payload, duration)
+            from .app.audio_edit_archive import validate_audio_edit_snapshot, restore_audio_edit
+            audio_edit = validate_audio_edit_snapshot(manifest.get("audio_edit"), extracted, payload, duration)
 
             self._save_progress(job, {
                 "stage": "archive_restore",
@@ -1241,10 +1350,23 @@ class Worker:
                 "progress": 0.62,
             })
             expiration = utc_now() + timedelta(seconds=settings.media_retention_seconds)
+            restored_audio = None
+            if audio_edit:
+                restored_audio = restore_audio_edit(job, audio_edit, extracted, payload, expiration)
+                analysis_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                # New child jobs and tracks use new owner-scoped IDs, so the restored checksum changes.
+                restored_checksum = sha256_file(analysis_path)
+                for child_id in restored_audio.values():
+                    child = manager.get(job.user_id, child_id)
+                    if child:
+                        child.options["analysis_checksum"] = restored_checksum
+                        self.state.save(child.record())
             rows: list[Artifact] = []
             keys: dict[str, str] = {}
             archive_files = archive_files_for_schema(int(manifest["schema"]))
             for kind, path in extracted.items():
+                if kind in {"base_selection_audio", "voice_audio"} and audio_edit:
+                    continue  # Stored with their restored child jobs/assets, each with its own storage key.
                 filename, mime_type = archive_files[kind]
                 key = f"users/{job.user_id}/projects/{job.project_id}/jobs/{job.id}/{filename}"
                 media_storage.upload_file(key, path, mime_type)
@@ -1286,6 +1408,7 @@ class Worker:
                 "transcription_calls": 0,
                 "imported_archive": True,
                 "archive_schema": manifest["schema"],
+                **({"restored_audio": restored_audio} if restored_audio else {}),
             }
             # Once restored, an imported archive is a regular editable course.
             job.tool = "audio_pipeline"
@@ -1297,11 +1420,15 @@ class Worker:
         except AnalysisCancelled:
             job.state = "cancelled"
             job.message = "Import annulé"
+            from .app.audio_edit_archive import fail_restored_audio
+            fail_restored_audio(job, cancelled=True)
         except Exception as exc:
             job.state = "failed"
             job.stage = "failed"
             job.message = "Échec de l'import de l'archive"
             job.error = f"{type(exc).__name__}: {exc}"
+            from .app.audio_edit_archive import fail_restored_audio
+            fail_restored_audio(job)
         finally:
             heartbeat_stopped.set()
             heartbeat.join(timeout=2)
@@ -1330,6 +1457,9 @@ class Worker:
             target=self._heartbeat, args=(job, heartbeat_stopped), daemon=True
         )
         heartbeat.start()
+        if job.tool == "studio_step":
+            from .app.studio_worker import process_studio_step
+            return process_studio_step(self, job, heartbeat_stopped, heartbeat)
         if job.tool == "semantic_reanalysis":
             result = self._process_semantic_reanalysis(job, heartbeat_stopped, heartbeat)
             self._checkpoint_completed(job)
@@ -1338,6 +1468,10 @@ class Worker:
             return self._process_subtitle_proofread(job, heartbeat_stopped, heartbeat)
         if job.tool == "audio_selection":
             result = self._process_audio_selection(job, heartbeat_stopped, heartbeat)
+            self._checkpoint_completed(job)
+            return result
+        if job.tool in {"audio_inspection", "audio_adjustment"}:
+            result = self._process_audio_edit(job, heartbeat_stopped, heartbeat)
             self._checkpoint_completed(job)
             return result
         if job.tool == "image_generation":
@@ -1521,6 +1655,15 @@ class Worker:
         with SessionLocal() as db:
             seed_default_rates(db)
         while not self.stop_requested.is_set():
+            from .app.studio_orchestration import dispatch_ready
+            try:
+                for studio_job_id in dispatch_ready():
+                    try:
+                        job_queue.enqueue(studio_job_id)
+                    except Exception:
+                        pass
+            except Exception:
+                logger.exception("Studio queue reconciliation failed")
             for job_id in self.state.recover_expired_leases(settings.worker_max_attempts):
                 try:
                     job_queue.enqueue(job_id)

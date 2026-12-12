@@ -30,6 +30,7 @@ export type Project = {
   glossary_terms: string[];
   created_at: string;
   updated_at: string;
+  studio_batch_id?: string | null;
 };
 
 export type Job = {
@@ -45,6 +46,9 @@ export type Job = {
     ranges?: [number, number][];
     template_id?: string | null;
     prompt?: string;
+    audio_export_job_id?: string;
+    audio_adjustment_job_id?: string | null;
+    settings?: AudioAdjustmentSettings;
   } | null;
   processing_modes?: {
     transcription: "cloud" | "local";
@@ -77,7 +81,27 @@ export type Job = {
     size_bytes?: number;
     imported_archive?: boolean;
     archive_schema?: number;
+    peak_limited?: boolean;
+    applied_gain_db?: number;
   };
+};
+
+export type AudioAdjustmentSettings = {
+  keep_ranges: [number, number][];
+  gain_db: number;
+  normalize: boolean;
+  fade_in_seconds: number;
+  fade_out_seconds: number;
+  voice_asset_id?: string | null;
+  voice_position: "intro" | "outro";
+  voice_text?: string;
+};
+
+export type AudioInspection = {
+  duration_seconds: number;
+  waveform: number[];
+  silences: [number, number][];
+  silences_truncated?: boolean;
 };
 
 export type Asset = {
@@ -629,6 +653,39 @@ export const api = {
         part_indices: partIndices,
       }),
     }),
+  inspectAudioAdjustment: (jobId: string, audioExportJobId: string, thresholdDb: number, minSilenceSeconds: number) =>
+    request<Job>(`/api/jobs/${jobId}/audio-adjustments/inspect`, {
+      method: "POST",
+      body: JSON.stringify({ audio_export_job_id: audioExportJobId, threshold_db: thresholdDb, min_silence_seconds: minSilenceSeconds }),
+    }),
+  audioInspection: (jobId: string) => request<AudioInspection>(`/api/jobs/${jobId}/artifacts/audio_inspection`),
+  createAudioAdjustment: (jobId: string, checksumSha256: string, audioExportJobId: string, title: string, settings: AudioAdjustmentSettings) =>
+    request<Job>(`/api/jobs/${jobId}/audio-adjustments`, {
+      method: "POST",
+      body: JSON.stringify({ checksum_sha256: checksumSha256, audio_export_job_id: audioExportJobId, title, ...settings }),
+    }),
+  uploadAudioComplement: async (projectId: string, file: File) => {
+    const reservation = await request<UploadReservation>("/api/uploads", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, filename: file.name, content_type: file.type || "application/octet-stream", size_bytes: file.size }),
+    });
+    try {
+      let uploaded: Response;
+      if (reservation.upload.method === "POST") {
+        const body = new FormData();
+        Object.entries(reservation.upload.fields).forEach(([key, value]) => body.append(key, value));
+        body.append("file", file);
+        uploaded = await fetch(reservation.upload.url, { method: "POST", body });
+      } else {
+        uploaded = await fetch(reservation.upload.url, { method: "PUT", body: file, credentials: "include", headers: { "Content-Type": reservation.asset.content_type } });
+      }
+      if (!uploaded.ok) throw new Error("L’envoi du complément vocal a échoué.");
+      return await request<Asset>(`/api/uploads/${reservation.asset.id}/complete`, { method: "POST" });
+    } catch (reason) {
+      await request<void>(`/api/uploads/${reservation.asset.id}`, { method: "DELETE" }).catch(() => undefined);
+      throw reason;
+    }
+  },
   brandTemplates: () => request<BrandTemplate[]>("/api/brand/templates"),
   createBrandTemplate: async (
     name: string,
@@ -719,6 +776,7 @@ export const api = {
     audioExportJobId?: string,
     subtitleTrackId?: string,
     subtitleStyle?: { font: "sans" | "serif" | "mono"; font_size: number; color: string; background_color: string; position: "top" | "center" | "bottom" },
+    audioAdjustmentJobId?: string,
   ) => request<Job>(`/api/jobs/${jobId}/exports/video`, {
     method: "POST",
     body: JSON.stringify({
@@ -730,6 +788,7 @@ export const api = {
       image_job_id: imageJobId || null,
       include_subtitles: includeSubtitles,
       audio_export_job_id: audioExportJobId || null,
+      audio_adjustment_job_id: audioAdjustmentJobId || null,
       subtitle_track_id: subtitleTrackId || null,
       subtitle_font: subtitleStyle?.font || null,
       subtitle_font_size: subtitleStyle?.font_size || null,
@@ -744,12 +803,14 @@ export const api = {
     checksumSha256: string,
     videoJobId?: string,
     audioExportJobId?: string,
+    audioAdjustmentJobId?: string,
   ) => request<Job>(`/api/jobs/${jobId}/exports/archive`, {
     method: "POST",
     body: JSON.stringify({
       checksum_sha256: checksumSha256,
       video_job_id: videoJobId || null,
       audio_export_job_id: audioExportJobId || null,
+      audio_adjustment_job_id: audioAdjustmentJobId || null,
     }),
   }),
   recoveryArchive: (jobId: string) => request<Job | null>(`/api/jobs/${jobId}/exports/recovery`),

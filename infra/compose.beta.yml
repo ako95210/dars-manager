@@ -27,6 +27,8 @@ x-app-environment: &app-environment
   DARSM_IMAGE_GENERATION_QUALITY: ${DARSM_IMAGE_GENERATION_QUALITY:-medium}
   DARSM_JOB_TTL_SECONDS: ${DARSM_JOB_TTL_SECONDS:-7200}
   DARSM_MAX_UPLOAD_BYTES: ${DARSM_MAX_UPLOAD_BYTES:-524288000}
+  DARSM_STUDIO_MAX_ROWS: ${DARSM_STUDIO_MAX_ROWS:-20}
+  DARSM_STUDIO_MAX_UPLOAD_BYTES: ${DARSM_STUDIO_MAX_UPLOAD_BYTES:-524288000}
   DARSM_MEDIA_BACKEND: ${DARSM_MEDIA_BACKEND:-local}
   DARSM_MEDIA_ROOT: ${DARSM_MEDIA_ROOT:-/workspaces/media}
   DARSM_MEDIA_RETENTION_SECONDS: ${DARSM_MEDIA_RETENTION_SECONDS:-604800}
@@ -72,6 +74,7 @@ services:
       - "${DARSM_HTTPS_PORT:-443}:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./public/tutorial:/srv/tutorial:ro
       - caddy-data:/data
       - caddy-config:/config
     networks:

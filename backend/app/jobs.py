@@ -59,6 +59,14 @@ class Job:
                 "part_indices": list(self.options.get("part_indices", [])),
                 "ranges": list(self.options.get("ranges", [])),
             }
+        elif self.tool in {"audio_adjustment", "audio_inspection"}:
+            content = {
+                "title": self.options.get("title") or "Ajustement audio",
+                "audio_export_job_id": self.options.get("audio_export_job_id"),
+                "settings": dict(self.options.get("settings", {})),
+                "timeline": list(self.options.get("timeline", [])),
+                "voice_ranges": list(self.options.get("voice_ranges", [])),
+            }
         elif self.tool == "video_render":
             values = self.options.get("values", {})
             content = {
@@ -69,6 +77,13 @@ class Job:
                     values.get("description", "") if isinstance(values, dict) else ""
                 ),
                 "part_indices": list(self.options.get("part_indices", [])),
+                "audio_export_job_id": self.options.get("audio_export_job_id"),
+                "audio_adjustment_job_id": self.options.get("audio_adjustment_job_id"),
+            }
+        elif self.tool == "archive_export":
+            content = {
+                "audio_export_job_id": self.options.get("audio_export_job_id"),
+                "audio_adjustment_job_id": self.options.get("audio_adjustment_job_id"),
             }
         elif self.tool == "image_generation":
             content = {

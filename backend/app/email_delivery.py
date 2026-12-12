@@ -23,6 +23,8 @@ def send_account_invitation(email: str, token: str) -> None:
         raise EmailDeliveryError("Le service d’envoi d’e-mails n’est pas configuré.")
 
     invitation_url = f"{settings.frontend_origin}/#invitation={token}"
+    tutorial_url = f"{settings.frontend_origin.rstrip('/')}/tutoriel/"
+    guide_url = f"{settings.frontend_origin.rstrip('/')}/guide-v3.html"
     message = EmailMessage()
     message["Subject"] = "Activez votre compte Dars Manager"
     message["From"] = settings.email_from
@@ -33,9 +35,16 @@ def send_account_invitation(email: str, token: str) -> None:
         f"Activez-le dans les {settings.invitation_ttl_seconds // 3600} heures, "
         "puis choisissez votre nom affiché et votre mot de passe :\n\n"
         f"{invitation_url}\n\n"
+        "Pour bien démarrer, suivez les étapes de création d’une vidéo, "
+        "avec un passage détaillé sur la relecture des sous-titres "
+        "et leur correction avec l’IA.\n\n"
+        f"Découvrir les outils avec le Guide V3\n{guide_url}\n\n"
+        f"Voir le tutoriel vidéo du parcours V2 · 8 min\n{tutorial_url}\n\n"
         "Si vous n’attendiez pas cette invitation, ignorez ce message."
     )
     safe_url = html.escape(invitation_url, quote=True)
+    safe_tutorial_url = html.escape(tutorial_url, quote=True)
+    safe_guide_url = html.escape(guide_url, quote=True)
     message.add_alternative(
         "<html><body>"
         "<p>Bonjour,</p>"
@@ -43,6 +52,11 @@ def send_account_invitation(email: str, token: str) -> None:
         "<p>Vous choisirez votre nom affiché et votre mot de passe lors de l’activation.</p>"
         f'<p><a href="{safe_url}">Activer mon compte</a></p>'
         f"<p>Ce lien expire dans {settings.invitation_ttl_seconds // 3600} heures.</p>"
+        "<p>Pour bien démarrer, suivez les étapes de création d’une vidéo, "
+        "avec un passage détaillé sur la relecture des sous-titres "
+        "et leur correction avec l’IA.</p>"
+        f'<p><a href="{safe_guide_url}">Découvrir les outils avec le Guide V3</a></p>'
+        f'<p><a href="{safe_tutorial_url}">Voir le tutoriel vidéo du parcours V2 · 8 min</a></p>'
         "<p>Si vous n’attendiez pas cette invitation, ignorez ce message.</p>"
         "</body></html>",
         subtype="html",

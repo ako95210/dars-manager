@@ -13,6 +13,7 @@ from .jobs import TERMINAL_STATES
 from .media_lifecycle import meter_media
 from .models import Artifact, Asset, Project, User
 from .runtime import manager, media_storage
+from .studio_models import StudioRow
 from .terminology import (
     MAX_CUSTOM_GLOSSARY_TERMS,
     MAX_GLOSSARY_TERM_LENGTH,
@@ -62,9 +63,10 @@ class ProjectResponse(BaseModel):
     glossary_terms: list[str]
     created_at: datetime
     updated_at: datetime
+    studio_batch_id: str | None = None
 
 
-def project_response(project: Project) -> ProjectResponse:
+def project_response(project: Project, studio_batch_id: str | None = None) -> ProjectResponse:
     return ProjectResponse(
         id=project.id,
         title=project.title,
@@ -72,6 +74,7 @@ def project_response(project: Project) -> ProjectResponse:
         glossary_terms=project.glossary_terms or [],
         created_at=project.created_at,
         updated_at=project.updated_at,
+        studio_batch_id=studio_batch_id,
     )
 
 
@@ -80,7 +83,10 @@ def list_projects(user: User = Depends(require_client), db: Session = Depends(ge
     projects = db.scalars(
         select(Project).where(Project.user_id == user.id).order_by(Project.updated_at.desc())
     ).all()
-    return [project_response(project) for project in projects]
+    studio_batches = dict(db.execute(
+        select(StudioRow.project_id, StudioRow.batch_id).where(StudioRow.user_id == user.id)
+    ).all())
+    return [project_response(project, studio_batches.get(project.id)) for project in projects]
 
 
 @router.post("", response_model=ProjectResponse, status_code=201)
@@ -112,7 +118,10 @@ def get_project(
     )
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-    return project_response(project)
+    batch_id = db.scalar(select(StudioRow.batch_id).where(
+        StudioRow.project_id == project.id, StudioRow.user_id == user.id
+    ))
+    return project_response(project, batch_id)
 
 
 @router.put("/{project_id}", response_model=ProjectResponse)
@@ -132,7 +141,10 @@ def update_project(
     project.glossary_terms = payload.glossary_terms
     db.commit()
     db.refresh(project)
-    return project_response(project)
+    batch_id = db.scalar(select(StudioRow.batch_id).where(
+        StudioRow.project_id == project.id, StudioRow.user_id == user.id
+    ))
+    return project_response(project, batch_id)
 
 
 @router.delete("/{project_id}", status_code=204)

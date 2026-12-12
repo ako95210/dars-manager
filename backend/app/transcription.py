@@ -210,10 +210,12 @@ class OpenAIWhisperProvider:
         model: str = "whisper-1",
         timeout_seconds: float = 900,
         client: object | None = None,
+        repair_repetitions: bool = True,
     ) -> None:
         if not api_key and client is None:
             raise ValueError("OPENAI_API_KEY is required for cloud transcription")
         self.model = model
+        self.repair_repetitions = repair_repetitions
         if client is None:
             from openai import OpenAI
 
@@ -254,7 +256,7 @@ class OpenAIWhisperProvider:
         billed_duration = duration
         retry_count = 0
         for window_index, (loop_start, loop_end) in enumerate(
-            _repetition_windows(segments),
+            _repetition_windows(segments) if self.repair_repetitions else [],
             start=1,
         ):
             repair_start = max(0.0, loop_start - 2.0)

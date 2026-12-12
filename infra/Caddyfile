@@ -14,10 +14,19 @@
 		max_size 550MB
 	}
 
-	reverse_proxy api:8000 {
-		health_uri /api/health/ready
-		health_interval 15s
-		health_timeout 5s
+	handle_path /tutoriel/media/* {
+		root * /srv/tutorial
+		header Cache-Control "public, max-age=3600"
+		header X-Content-Type-Options nosniff
+		file_server
+	}
+
+	handle {
+		reverse_proxy api:8000 {
+			health_uri /api/health/ready
+			health_interval 15s
+			health_timeout 5s
+		}
 	}
 
 	header -Server

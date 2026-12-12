@@ -10,7 +10,12 @@ work/analyses/
 .env
 infra/secrets/
 infra/backups/
+infra/public/
 *.db
 node_modules/
 frontend/dist/
 *.tsbuildinfo
+work/
+deliverables/
+/Order - OVHcloud.pdf
+/Screenshot from *.png

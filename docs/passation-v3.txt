@@ -1,0 +1,152 @@
+DARS MANAGER — REPRISE DU DÉVELOPPEMENT
+Préparé le 12 décembre 2026
+
+1. POINT DE DÉPART
+
+Application : https://dars-manager.com
+Guide utilisateur V3 : https://dars-manager.com/guide-v3.html
+Dépôt existant : https://github.com/ako95210/dars-manager
+Branche de reprise préparée : handoff/v3-2026-12-12
+Version produit : V3.0.0 bêta ; migration de base : 20261130_0015.
+
+La version V3 a été déployée le 30 novembre 2026. Ses changements n'avaient
+pas encore été enregistrés dans Git : la branche de reprise les rassemble,
+avec le laboratoire audio, les pages du tutoriel et les tests associés.
+Le dépôt GitHub existant est public ; la destination de publication de cette
+branche doit être choisie par le propriétaire avant tout envoi.
+
+Le site possède quatre outils indépendants : montage audio sur un fond,
+transcription audio/vidéo, sous-titres et extraits audio de moins de trois
+minutes. Les projets peuvent être regroupés en lots avec devis, lancement
+sélectif, suivi côté serveur, pauses humaines et sauvegarde .dars.
+La publication automatique sur les réseaux sociaux est reportée.
+
+2. INSTALLATION LOCALE
+
+Environnement testé : Python 3.10 ; Node.js 20 à partir de 20.19, ou Node.js
+22.12 et plus récent compatible. Les commandes suivantes utilisent Bash
+depuis la racine du dépôt. Sous Windows, utiliser WSL.
+
+  python3.10 -m venv .venv
+  source .venv/bin/activate
+  python -m pip install -r requirements.txt -r backend/requirements.txt
+  npm --prefix frontend ci
+  cp infra/dev.env.example .env
+  mkdir -p work/development
+  set -a
+  source .env
+  set +a
+  python -m backend.manage migrate
+  python -m backend.manage create-user dev@example.com --name Développement --admin
+
+La dernière commande demande un mot de passe dans le terminal. Ce compte
+appartient uniquement à la base locale, pas au site public. Les commandes
+ne chargent pas automatiquement .env : le sourcer dans chaque terminal.
+
+Terminal 1, API :
+  source .venv/bin/activate
+  set -a; source .env; set +a
+  python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
+
+Terminal 2, worker :
+  source .venv/bin/activate
+  set -a; source .env; set +a
+  python -m backend.worker
+
+Terminal 3, interface :
+  npm --prefix frontend run dev
+
+Ouvrir http://localhost:5173 et se connecter avec le compte créé.
+Les outils V3 nécessitent le worker séparé. Redis est facultatif en local :
+la base assure le suivi et le worker interroge la file si Redis est absent.
+Whisper peut télécharger son modèle au premier traitement local.
+La configuration fournie utilise SQLite et des fichiers sous work/development.
+Les valeurs de production et les clés IA restent séparées de cette configuration.
+
+3. CARTE DU CODE
+
+frontend/src/App.tsx : connexion, navigation, anciens projets, tableaux de bord.
+frontend/src/Studio.tsx, studioApi.ts, studio.css : outils et lots V3.
+frontend/src/AudioAdjustmentLab.tsx : laboratoire audio du parcours historique.
+frontend/src/version.ts : version visible de l'application.
+frontend/public/guide-v3.html : guide V3 ; tutoriel/ : pages de la vidéo V2.
+
+backend/app/main.py : application FastAPI et routes principales.
+backend/app/studio.py : préparation, devis, lancement, revues et réutilisation.
+backend/app/studio_models.py : tables des lots, projets, étapes et devis.
+backend/app/studio_orchestration.py : enchaînement durable des étapes.
+backend/app/studio_worker.py : intégration des étapes V3 au worker existant.
+backend/app/studio_media.py et studio_subtitles.py : traitements et alignement.
+backend/app/studio_usage.py et studio_semantic_checkpoint.py : coûts et reprises.
+backend/app/studio_package.py et studio_archives.py : archives .dars V3.
+backend/app/audio_adjustments.py : coupes, voix, volume, fondus et sous-titres.
+backend/app/auth.py et admin_users.py : sessions, comptes et invitations.
+backend/worker.py : exécution des traitements en arrière-plan.
+backend/migrations/ : migrations Alembic ; drsm_core.py : fonctions audio communes.
+
+4. VÉRIFICATION AVANT LIVRAISON
+
+  .venv/bin/python -m unittest discover -s backend/tests -p 'test_*.py'
+  npm --prefix frontend run build
+  git diff --check
+
+La livraison du 30 novembre a passé 179 tests backend, le build TypeScript/Vite
+et une recette navigateur en production : connexion, montage court avec SRT,
+correction manuelle, rendu et téléchargements. Les anciens formats .dars
+restent pris en charge ; le Studio utilise le schéma 4.
+
+Recette rapide sans coût fournisseur : audio de quelques secondes + image +
+SRT, montage et sous-titres activés, transcription et correction IA désactivées.
+Accepter le devis nul, corriger une ligne en revue puis télécharger SRT et vidéo.
+
+5. EXPLOITATION DU SITE ACTUEL
+
+Le projet est installé sous /opt/dars-manager sur le serveur existant.
+Les accès GitHub et SSH sont distincts : demander au propriétaire un compte
+GitHub collaborateur et, si nécessaire, un accès SSH personnel via sa propre
+clé publique. Ne pas réutiliser les clés personnelles d'un autre intervenant.
+
+Architecture : Caddy HTTPS, React compilé dans l'image API, FastAPI, worker,
+maintenance, PostgreSQL, Redis. Déploiement : infra/compose.beta.yml, projet
+Compose existant infra. Préserver ses volumes media-data, model-cache et base.
+Les fichiers Docker à la racine lancent l'ancienne application Streamlit.
+
+Configuration et secrets du serveur : infra/.env et infra/secrets/.
+Ils ne sont pas inclus dans le dépôt ou l'archive de passation. L'infrastructure
+décrit leur montage ; voir docs/exploitation-beta.md et infra/.env.example.
+
+Avant une mise à jour : examiner les différences avec les sources du serveur,
+sauvegarder la base via infra/scripts/backup-postgres.sh et vérifier sa
+restauration avec infra/scripts/verify-postgres-backup.sh. Conserver les images
+et sources précédentes. Attendre la fin des traitements actifs du worker.
+Construire ensemble les images api, worker et maintenance. Exécuter une fois
+la migration avec la nouvelle image, puis recréer ces trois services.
+Le guide d'exploitation détaille la configuration et les vérifications.
+
+La dernière livraison a utilisé la révision v3.0.0-beta-20261130 et conservé
+une sauvegarde sous infra/backups/studio-v3-20261130/ sur le serveur.
+Le retour à une ancienne image doit tenir compte de la révision Alembic.
+Ne pas restaurer une vieille base en écrasant les nouveaux travaux des clients.
+
+La vidéo du tutoriel est conservée séparément sous infra/public/tutorial/.
+Ses pages sont versionnées, mais le MP4 volumineux doit rester sur le serveur
+ou être transféré depuis les livrables lors d'une installation neuve.
+
+6. POINTS À CONNAÎTRE POUR LA SUITE
+
+- Les médias expirent après sept jours par défaut, y compris pendant une revue.
+  Les comptes, états et données comptables sont durables ; les médias sont temporaires.
+- Les prix fournisseurs sont liés au devis accepté. Un résultat IA réussi est
+  sauvegardé pour les reprises ; une réponse fournisseur incertaine arrête la
+  répétition automatique pour éviter une nouvelle facturation aveugle.
+- L'alignement TXT utilise des mots reconnus localement. Les passages incertains
+  nécessitent une revue ; la synchronisation arabe/français n'est pas garantie.
+- Les extraits sont limités à 179 secondes, voix ajoutée comprise.
+- Les archives incomplètes reviennent en brouillon avec les résultats disponibles
+  et un nouveau devis ; elles ne restaurent jamais un consentement de coût.
+- Les mesures serveur du 30 novembre étaient ponctuelles, pas une garantie
+  de charge : 100 requêtes de santé réussies, et audio français de 18,646 s
+  reconnu en 5,51 s avec le modèle local base et quatre threads.
+
+Les audios WhatsApp, transcriptions de travail, captures personnelles, factures,
+livrables volumineux et données de clients ne font pas partie du code transmis.

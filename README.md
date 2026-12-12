@@ -1,5 +1,22 @@
 # Dars Manager (`drsm`)
 
+## Reprise du développement — V3
+
+La version actuelle est **V3.0.0 bêta**, déployée sur
+[dars-manager.com](https://dars-manager.com) le 30 novembre 2026.
+Le Studio propose montage, transcription, sous-titres et extraits courts,
+avec préparation par lots, devis, relecture et archives `.dars`.
+
+Commencer par [la notice de passation](docs/passation-v3.txt) pour installer
+l'environnement de développement, lancer les trois processus et retrouver
+les fichiers importants. [infra/dev.env.example](infra/dev.env.example) fournit
+une configuration locale utilisant des traitements sans appel IA payant.
+
+Le déploiement actuel utilise **infra/compose.beta.yml** et
+**backend/Dockerfile**. Le `docker-compose.yml` et le `Dockerfile` à la racine
+concernent l'ancienne application Streamlit. La publication sur les réseaux
+sociaux n'est pas encore implémentée.
+
 ## Bêta cloud actuelle
 
 La cible active est désormais l'application React/FastAPI avec traitement
