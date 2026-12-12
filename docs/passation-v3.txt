@@ -5,18 +5,28 @@ Préparé le 12 décembre 2026
 
 Application : https://dars-manager.com
 Guide utilisateur V3 : https://dars-manager.com/guide-v3.html
-Dépôt historique public : https://github.com/ako95210/dars-manager
-Destination choisie : nouveau dépôt privé dars-manager-v3, propriétaire ako95210.
-Création et invitation du second collaborateur en attente de l'accès GitHub.
-Branche de reprise préparée : handoff/v3-2026-12-12
+Dépôt public : https://github.com/ako95210/dars-manager
+Branche de développement : main
+Version de reprise : tag drsm-v3.0.0-beta
 Version produit : V3.0.0 bêta ; migration de base : 20261130_0015.
 
 La version V3 a été déployée le 30 novembre 2026. Ses changements n'avaient
-pas encore été enregistrés dans Git : la branche de reprise les rassemble,
+pas encore été enregistrés dans Git : la version de reprise les rassemble,
 avec le laboratoire audio, les pages du tutoriel et les tests associés.
-Le propriétaire a choisi un nouveau dépôt privé pour partager la V3 avec son
-fils. Le code de cette branche doit être envoyé uniquement vers ce dépôt privé
-après vérification de sa visibilité. Le dépôt historique reste public.
+Le propriétaire a choisi de conserver le dépôt public et de repérer les
+livraisons par des tags drsm-vX.Y.Z, avec le suffixe -beta pour une bêta.
+Un tag publié désigne une version fixe et ne doit pas être déplacé : les
+correctifs suivants reçoivent un nouveau numéro. Les anciens tags v0 à v2.1
+restent inchangés.
+
+Récupérer cette version et ouvrir une branche pour travailler :
+  git clone https://github.com/ako95210/dars-manager.git
+  cd dars-manager
+  git switch -c developpement-v3 drsm-v3.0.0-beta
+
+Le dépôt public peut être cloné sans invitation. Pour contribuer, utiliser
+un fork et une pull request, ou recevoir une invitation de collaborateur
+pour pouvoir pousser directement sur le dépôt du propriétaire.
 
 Le site possède quatre outils indépendants : montage audio sur un fond,
 transcription audio/vidéo, sous-titres et extraits audio de moins de trois

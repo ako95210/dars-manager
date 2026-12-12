@@ -7,6 +7,11 @@ La version actuelle est **V3.0.0 bêta**, déployée sur
 Le Studio propose montage, transcription, sous-titres et extraits courts,
 avec préparation par lots, devis, relecture et archives `.dars`.
 
+La version de reprise est identifiée par le tag **drsm-v3.0.0-beta**.
+Les prochaines livraisons utiliseront des tags `drsm-vX.Y.Z` (avec `-beta`
+pendant la bêta). Chaque tag publié reste attaché à son commit ; les anciens
+tags `v0` à `v2.1` sont conservés.
+
 Commencer par [la notice de passation](docs/passation-v3.txt) pour installer
 l'environnement de développement, lancer les trois processus et retrouver
 les fichiers importants. [infra/dev.env.example](infra/dev.env.example) fournit
